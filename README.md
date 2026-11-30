@@ -141,7 +141,8 @@ Protecciones:
 
 - **Dry run por defecto**: sin `--execute` nunca se presiona el botón final.
 - **Verificación del resumen**: antes de enviar, se lee la pantalla de confirmación del banco y se compara monto, RUT y cuenta con lo pedido. Si algo no coincide o no se puede leer, se cancela.
-- **Confirmación explícita**: debes escribir el monto exacto en la terminal.
+- **Confirmación explícita**: debes escribir el monto exacto en la terminal. Con `--yes` (o `confirm=None` desde Python) se omite; el resumen del banco se sigue verificando y el segundo factor sigue siendo obligatorio.
+- **Comprobante**: tras una transferencia exitosa se guarda una imagen PNG de la pantalla de éxito en `FINTSELF_RECEIPTS_DIR` (por defecto `~/.fintself/receipts`). Su ruta queda en `resultado.receipt_file`.
 - **Límite por transferencia**: `FINTSELF_TRANSFER_MAX_AMOUNT` (por defecto 50.000 CLP). Montos mayores se rechazan antes de abrir el navegador.
 - **Anti-duplicados**: cada intento queda en `~/.fintself/transfers.jsonl` (cuentas enmascaradas). Una transferencia idéntica en las últimas 24 horas se bloquea salvo que uses `--allow-duplicate`.
 - **Segundo factor manual**: nunca se automatiza; lo apruebas tú.

@@ -145,5 +145,8 @@ class TransferResult(BaseModel):
     receipt_id: Optional[str] = Field(
         None, description="Bank's operation or receipt number, when shown."
     )
+    receipt_file: Optional[str] = Field(
+        None, description="Path of the saved receipt image (PNG), if any."
+    )
     executed_at: Optional[datetime] = None
     raw_data: dict = Field(default_factory=dict)

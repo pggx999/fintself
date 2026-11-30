@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from decimal import Decimal
 from typing import List, Optional
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -193,6 +194,38 @@ class TestTransferFlow:
         with pytest.raises(TransferVerificationError):
             run(bank, request_, journal)
         assert "submit" not in bank.calls
+
+    def test_without_confirm_callback_still_verifies_and_sends(
+        self, request_, good_summary, journal
+    ):
+        result = run(FakeBank(good_summary), request_, journal, confirm=None)
+        assert result.status == "completed"
+        good_summary.amount = Decimal("1")
+        bank = FakeBank(good_summary)
+        with pytest.raises(TransferVerificationError):
+            run(bank, request_, journal, confirm=None, allow_duplicate=True)
+        assert "submit" not in bank.calls
+
+    def test_receipt_image_is_saved(self, request_, good_summary, journal, tmp_path):
+        bank = FakeBank(good_summary)
+        bank.page = MagicMock()
+        result = run(bank, request_, journal, receipts_dir=str(tmp_path))
+        assert result.receipt_file.startswith(str(tmp_path))
+        assert result.receipt_file.endswith("_998877.png")
+        bank.page.screenshot.assert_called_once_with(
+            path=result.receipt_file, full_page=True
+        )
+
+    def test_receipt_image_failure_keeps_completed(
+        self, request_, good_summary, journal, tmp_path
+    ):
+        bank = FakeBank(good_summary)
+        bank.page = MagicMock()
+        bank.page.screenshot.side_effect = RuntimeError("disk full")
+        result = run(bank, request_, journal, receipts_dir=str(tmp_path))
+        assert result.status == "completed"
+        assert result.receipt_file is None
+        assert journal._read()[-1]["status"] == "completed"
 
     def test_user_declines(self, request_, good_summary, journal):
         bank = FakeBank(good_summary)

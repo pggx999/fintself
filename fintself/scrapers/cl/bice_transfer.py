@@ -100,7 +100,6 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
     def _prepare_transfer(self, request: TransferRequest) -> None:
         page = self._ensure_page()
         sel = self.SELECTORS
-        page.wait_for_timeout(3000)
         self._close_popups()
 
         logger.info("Opening transfer form.")
@@ -114,9 +113,10 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
         searched = False
         try:
             search.first.wait_for(state="visible", timeout=5000)
-            # The account number is the most specific search term.
-            self._fill(search, request.destination_account)
-            page.wait_for_timeout(1000)
+            # The account number is the most specific search term. Set it in
+            # one go: typing key by key re-filters the list (and makes the
+            # page jump) on every keystroke.
+            search.first.fill(request.destination_account)
             searched = True
         except PlaywrightTimeoutError:
             logger.debug("No recipient search box; scanning the full list.")
@@ -129,8 +129,7 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
             logger.info(
                 "Recipient not found by account search; scanning the full list."
             )
-            self._fill(search, "")
-            page.wait_for_timeout(1000)
+            search.first.fill("")
             recipient = self._find_recipient(request)
         self._click(recipient)
         self._wait_for_selector(sel["selected_name"], timeout_override=15000)
@@ -173,7 +172,7 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
                 return matches[0]
             if time.monotonic() >= deadline:
                 break
-            page.wait_for_timeout(500)
+            page.wait_for_timeout(300)
 
         logger.info(f"Recipient not found among {seen} visible contacts.")
         raise TransferError(
@@ -301,6 +300,10 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
         snapshots = 0
         while True:
             if page.locator(sel["receipt_ready"]).count():
+                try:  # Let the receipt finish rendering before it is captured.
+                    page.wait_for_load_state("networkidle", timeout=5000)
+                except PlaywrightTimeoutError:
+                    pass
                 self._save_debug_info("transfer_05_success")
                 receipt = page.locator(sel["receipt_id"])
                 if receipt.count():

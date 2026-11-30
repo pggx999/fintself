@@ -47,6 +47,10 @@ FINTSELF_TRANSFER_MAX_AMOUNT = int(os.getenv("FINTSELF_TRANSFER_MAX_AMOUNT", "50
 FINTSELF_TRANSFER_JOURNAL = os.path.expanduser(
     os.getenv("FINTSELF_TRANSFER_JOURNAL", "~/.fintself/transfers.jsonl")
 )
+# Folder where receipt images of completed transfers are saved.
+FINTSELF_RECEIPTS_DIR = os.path.expanduser(
+    os.getenv("FINTSELF_RECEIPTS_DIR", "~/.fintself/receipts")
+)
 # Window (hours) in which an identical transfer is treated as a duplicate.
 FINTSELF_TRANSFER_DUPLICATE_WINDOW_HOURS = int(
     os.getenv("FINTSELF_TRANSFER_DUPLICATE_WINDOW_HOURS", "24")

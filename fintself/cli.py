@@ -227,6 +227,13 @@ def transfer_command(
         "--allow-duplicate",
         help="Allow a transfer identical to one attempted recently.",
     ),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        "-y",
+        help="Don't ask to type the amount. The bank's summary is still "
+        "checked against the request, and the second factor still applies.",
+    ),
     debug_mode: Optional[bool] = typer.Option(
         None, "--debug/--no-debug", show_default=False
     ),
@@ -262,7 +269,7 @@ def transfer_command(
             user,
             password,
             request,
-            confirm=_confirm_transfer,
+            confirm=None if yes else _confirm_transfer,
             second_factor=_second_factor,
             dry_run=not execute,
             allow_duplicate=allow_duplicate,
@@ -282,10 +289,14 @@ def transfer_command(
             fg=typer.colors.YELLOW,
         )
     else:
+        if yes:
+            _print_summary(request, result.summary)
         typer.secho(
             f"Transferencia enviada. Comprobante: {result.receipt_id or 'no disponible'}",
             fg=typer.colors.GREEN,
         )
+        if result.receipt_file:
+            typer.echo(f"Imagen del comprobante: {result.receipt_file}")
 
 
 if __name__ == "__main__":
