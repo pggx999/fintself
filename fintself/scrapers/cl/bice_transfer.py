@@ -1,4 +1,5 @@
 import re
+import time
 from decimal import Decimal
 from typing import Optional
 
@@ -36,7 +37,8 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
         "transfer_menu": "app-direct-access :text-is('Transferir')",
         "transfer_form_ready": ":text-is('¿A quién quieres transferir?')",
         # Recipient dropdown: click the placeholder, then search and pick a row.
-        "recipient_dropdown": ":text-is('Busca por nombre, RUT, banco o cuenta')",
+        # The same text is also in a hidden floating label: only the visible one.
+        "recipient_dropdown": ":text-is('Busca por nombre, RUT, banco o cuenta'):visible",
         "recipient_search": "input.input:visible",
         "recipient_rows": "li.li-filter:visible",
         # Card shown once a recipient is chosen: h5 name + "Label: value" rows
@@ -70,6 +72,8 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
     }
 
     SECOND_FACTOR_TIMEOUT_MS = 180_000
+    # Contacts take a few seconds to load (and to filter after a search).
+    RECIPIENTS_TIMEOUT_MS = 20_000
 
     # ------------------------------------------------------------------
 
@@ -132,26 +136,43 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
         self._save_debug_info("transfer_03_amount_filled")
 
     def _find_recipient(self, request: TransferRequest):
-        """Returns the row of the recipient matching both RUT and account."""
+        """Returns the row of the recipient matching both RUT and account.
+
+        Rescans the list until RECIPIENTS_TIMEOUT_MS, because contacts load
+        (and filter after a search) a few seconds after the dropdown opens.
+        """
         page = self._ensure_page()
         rows = page.locator(self.SELECTORS["recipient_rows"])
-        matches = []
-        for i in range(rows.count()):
-            row = rows.nth(i)
-            text = row.inner_text()
-            if self.recipient_text_matches(text, request):
-                matches.append(row)
-        if not matches:
-            raise TransferError(
-                f"Recipient {request.destination_rut} / "
-                f"****{request.destination_account[-4:]} is not registered. "
-                "Register it in Bice's website first."
-            )
-        if len(matches) > 1:
-            raise TransferError(
-                "More than one registered recipient matches; refusing to guess."
-            )
-        return matches[0]
+        deadline = time.monotonic() + self.RECIPIENTS_TIMEOUT_MS / 1000
+        seen = 0
+        while True:
+            matches = []
+            try:
+                seen = rows.count()
+                for i in range(seen):
+                    row = rows.nth(i)
+                    if self.recipient_text_matches(
+                        row.inner_text(timeout=2000), request
+                    ):
+                        matches.append(row)
+            except PlaywrightTimeoutError:
+                matches = []  # The list re-rendered while reading it; rescan.
+            if len(matches) > 1:
+                raise TransferError(
+                    "More than one registered recipient matches; refusing to guess."
+                )
+            if matches:
+                return matches[0]
+            if time.monotonic() >= deadline:
+                break
+            page.wait_for_timeout(500)
+
+        logger.info(f"Recipient not found among {seen} visible contacts.")
+        raise TransferError(
+            f"Recipient {request.destination_rut} / "
+            f"****{request.destination_account[-4:]} is not registered. "
+            "Register it in Bice's website first."
+        )
 
     _RUT_PATTERN = r"\d{1,2}\.?\d{3}\.?\d{3}-[\dkK]"
 
