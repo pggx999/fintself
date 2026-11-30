@@ -5,7 +5,11 @@ from typing import Optional
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from fintself.core.exceptions import DataExtractionError, TransferError
+from fintself.core.exceptions import (
+    DataExtractionError,
+    TransferDeclined,
+    TransferError,
+)
 from fintself.core.models import TransferRequest, TransferSummary
 from fintself.core.rut import normalize_rut
 from fintself.scrapers.cl.bice import BiceScraper
@@ -56,8 +60,9 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
         "second_factor_app_prompt": ":text('Autoriza la transferencia con')",
         "second_factor_code_input": "input[name='otp'], input[autocomplete='one-time-code']",
         "second_factor_code_submit": "button:has-text('Validar'):visible, button:has-text('Confirmar'):visible",
-        # TODO(verificar): success screen after approving, not captured yet.
-        "receipt_ready": ":text('exitosa'), :text('comprobante'), :text('Comprobante')",
+        # TODO(verificar): outcome screens after BICE Pass, not captured yet.
+        "receipt_ready": ":text-matches('exitosa|realizada con [eé]xito|comprobante', 'i'):visible",
+        "declined": ":text-matches('rechaza', 'i'):visible",
         "receipt_id": "text=/N[°º] de (operaci[oó]n|transacci[oó]n|comprobante)/",
     }
 
@@ -72,6 +77,8 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
     }
 
     SECOND_FACTOR_TIMEOUT_MS = 180_000
+    # While waiting for BICE Pass, save a snapshot each time the screen changes.
+    MAX_WAITING_SNAPSHOTS = 15
     # Contacts take a few seconds to load (and to filter after a search).
     RECIPIENTS_TIMEOUT_MS = 20_000
 
@@ -281,17 +288,40 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
             )
 
     def _read_receipt(self) -> Optional[str]:
-        page = self._ensure_page()
-        try:
-            page.locator(self.SELECTORS["receipt_ready"]).first.wait_for(
-                state="visible", timeout=self.SECOND_FACTOR_TIMEOUT_MS
-            )
-        except PlaywrightTimeoutError:
-            raise DataExtractionError("Success screen did not appear.")
+        """Watches the page until BICE shows success or rejection.
 
-        receipt = page.locator(self.SELECTORS["receipt_id"])
-        if receipt.count():
-            match = re.search(r"(\d{4,})", receipt.first.inner_text())
-            if match:
-                return match.group(1)
-        return None
+        Saves a debug snapshot each time the visible text changes (digits
+        ignored, so a countdown does not count as a change).
+        """
+        page = self._ensure_page()
+        sel = self.SELECTORS
+        deadline = time.monotonic() + self.SECOND_FACTOR_TIMEOUT_MS / 1000
+        last_text = None
+        snapshots = 0
+        while True:
+            if page.locator(sel["receipt_ready"]).count():
+                self._save_debug_info("transfer_05_success")
+                receipt = page.locator(sel["receipt_id"])
+                if receipt.count():
+                    match = re.search(r"(\d{4,})", receipt.first.inner_text())
+                    if match:
+                        return match.group(1)
+                return None
+            if page.locator(sel["declined"]).count():
+                self._save_debug_info("transfer_05_declined")
+                raise TransferDeclined(
+                    "Bice shows the transfer was rejected. Nothing was sent."
+                )
+
+            try:
+                text = re.sub(r"\d", "", page.locator("body").inner_text(timeout=2000))
+            except PlaywrightTimeoutError:
+                text = last_text
+            if text != last_text and snapshots < self.MAX_WAITING_SNAPSHOTS:
+                snapshots += 1
+                self._save_debug_info(f"transfer_05_waiting_{snapshots:02d}")
+                last_text = text
+
+            if time.monotonic() >= deadline:
+                raise DataExtractionError("No success or rejection screen appeared.")
+            page.wait_for_timeout(1000)

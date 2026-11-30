@@ -8,6 +8,7 @@ import pytest
 
 from fintself.core.exceptions import (
     TransferAborted,
+    TransferDeclined,
     TransferError,
     TransferStatusUnknown,
     TransferVerificationError,
@@ -18,7 +19,8 @@ from fintself.transfers.journal import TransferJournal
 
 
 class FakeBank(TransferCapable):
-    def __init__(self, summary: TransferSummary, fail_receipt: bool = False):
+    def __init__(self, summary: TransferSummary, fail_receipt=False):
+        """fail_receipt: False, True (unreadable), "declined" or "interrupt"."""
         super().__init__(headless=True, debug_mode=False)
         self.summary = summary
         self.fail_receipt = fail_receipt
@@ -48,6 +50,10 @@ class FakeBank(TransferCapable):
         second_factor(SecondFactorChallenge(kind="app_approval", message="ok"))
 
     def _read_receipt(self) -> Optional[str]:
+        if self.fail_receipt == "declined":
+            raise TransferDeclined()
+        if self.fail_receipt == "interrupt":
+            raise KeyboardInterrupt()
         if self.fail_receipt:
             raise RuntimeError("no receipt")
         return "998877"
@@ -207,6 +213,22 @@ class TestTransferFlow:
         with pytest.raises(TransferStatusUnknown, match="check your statement"):
             run(bank, request_, journal)
         assert [e["status"] for e in journal._read()] == ["submitting", "unknown"]
+
+    def test_declined_is_not_a_duplicate(self, request_, good_summary, journal):
+        with pytest.raises(TransferDeclined):
+            run(FakeBank(good_summary, fail_receipt="declined"), request_, journal)
+        assert [e["status"] for e in journal._read()] == ["submitting", "declined"]
+        # Rejected means nothing was sent: retrying is allowed.
+        assert run(FakeBank(good_summary), request_, journal).status == "completed"
+
+    def test_ctrl_c_after_submit_is_recorded_as_unknown(
+        self, request_, good_summary, journal
+    ):
+        with pytest.raises(KeyboardInterrupt):
+            run(FakeBank(good_summary, fail_receipt="interrupt"), request_, journal)
+        assert [e["status"] for e in journal._read()] == ["submitting", "unknown"]
+        with pytest.raises(TransferError, match="status: unknown"):
+            run(FakeBank(good_summary), request_, journal)
 
     def test_duplicate_is_blocked(self, request_, good_summary, journal):
         run(FakeBank(good_summary), request_, journal)

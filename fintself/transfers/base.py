@@ -6,6 +6,7 @@ from typing import Callable, Literal, Optional
 from fintself import settings
 from fintself.core.exceptions import (
     TransferAborted,
+    TransferDeclined,
     TransferError,
     TransferStatusUnknown,
     TransferVerificationError,
@@ -71,7 +72,8 @@ class TransferCapable(BaseScraper):
     def _read_receipt(self) -> Optional[str]:
         """Waits for the success screen and returns the receipt/operation id.
 
-        Must raise if the success screen does not appear."""
+        Must raise TransferDeclined if the bank shows a rejection, and any
+        other exception if the success screen does not appear."""
 
     # ------------------------------------------------------------------
 
@@ -203,9 +205,16 @@ class TransferCapable(BaseScraper):
             try:
                 self._submit_transfer(second_factor)
                 receipt_id = self._read_receipt()
-            except Exception as e:
+            except TransferDeclined:
+                journal.record(bank_id, request, "declined", attempt_id=attempt_id)
+                self._save_debug_info("transfer_declined")
+                raise
+            except BaseException as e:
+                # Includes Ctrl+C: the request may already be on its way.
                 journal.record(bank_id, request, "unknown", attempt_id=attempt_id)
                 self._save_debug_info("transfer_status_unknown")
+                if not isinstance(e, Exception):
+                    raise
                 raise TransferStatusUnknown(
                     f"The transfer was submitted but its result could not be "
                     f"confirmed ({e}). It may have been sent: check your statement "

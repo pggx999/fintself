@@ -202,11 +202,8 @@ def _confirm_transfer(request: TransferRequest, summary: TransferSummary) -> boo
 def _second_factor(challenge: SecondFactorChallenge):
     if challenge.kind == "code":
         return getpass(f"{challenge.message} ")
-    typer.prompt(
-        f"{challenge.message} Presiona Enter cuando la hayas aprobado",
-        default="",
-        show_default=False,
-    )
+    # Don't block on input: the scraper watches the page for the outcome.
+    typer.secho(f"{challenge.message} Esperando la respuesta...", fg=typer.colors.CYAN)
     return None
 
 

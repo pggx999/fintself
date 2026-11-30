@@ -79,3 +79,15 @@ class TransferStatusUnknown(TransferError):
     The money may or may not have been sent. Never retry automatically: check
     the account statement first.
     """
+
+
+class TransferDeclined(TransferError):
+    """Raised when the bank shows the transfer was rejected (e.g. in the app).
+
+    Nothing was sent, so it does not block retrying as a duplicate.
+    """
+
+    def __init__(
+        self, message="Transfer rejected at the second factor. Nothing was sent."
+    ):
+        super().__init__(message)
