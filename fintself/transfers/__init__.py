@@ -20,12 +20,16 @@ def list_transfer_banks() -> tuple:
 
 
 def get_transferer(
-    bank_id: str, headless: Optional[bool] = None, debug_mode: Optional[bool] = None
+    bank_id: str,
+    headless: Optional[bool] = None,
+    debug_mode: Optional[bool] = None,
+    **kwargs,
 ) -> TransferCapable:
+    """Like get_scraper, for banks that support transfers. kwargs go to the class."""
     cls = _registry().get(bank_id)
     if not cls:
         raise TransferNotSupported(bank_id)
-    return cls(headless=headless, debug_mode=debug_mode)
+    return cls(headless=headless, debug_mode=debug_mode, **kwargs)
 
 
 __all__ = [

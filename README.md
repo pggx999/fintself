@@ -157,6 +157,37 @@ uv run python tutorials/capture_transfer_flow.py cl_bice
 
 El script inicia sesión y te deja el navegador. Recorre la transferencia a mano y presiona Enter en cada pantalla para guardar captura y HTML en `debug_output/cl_bice/`. **Detente en la pantalla de confirmación sin presionar el botón final.** Los archivos contienen datos personales: revísalos y censúralos antes de compartirlos.
 
+### Usar tu propio navegador (captcha, CDP)
+
+Si un banco muestra un captcha, puedes entregarle a fintself una página ya preparada con `session_factory`: una función que devuelve un context manager que entrega una `Page` de Playwright y cierra su navegador al salir. fintself la usa en vez de abrir su propio Chromium. Si la página ya muestra el formulario de credenciales, el login de Bice se salta la portada.
+
+```python
+from contextlib import contextmanager
+from playwright.sync_api import sync_playwright
+from seleniumbase import sb_cdp
+from fintself import get_scraper
+
+@contextmanager
+def sesion_con_captcha():
+    sb = sb_cdp.Chrome(guest=True)
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.connect_over_cdp(sb.get_endpoint_url())
+            try:
+                page = browser.contexts[0].pages[0]
+                page.goto("https://portalpersonas.bice.cl/")
+                sb.solve_captcha()
+                yield page
+            finally:
+                browser.close()
+    finally:
+        sb.quit()
+
+scraper = get_scraper("cl_bice", session_factory=sesion_con_captcha)
+```
+
+`get_transferer` acepta el mismo parámetro, además de `debug_dir`.
+
 ## Depuración (Debugging)
 
 Si un scraper falla o necesitas ver qué está pasando, puedes activar el modo de depuración. Esto ejecutará el navegador en modo visible (no headless) y guardará capturas de pantalla y el contenido HTML de los pasos clave del proceso.
