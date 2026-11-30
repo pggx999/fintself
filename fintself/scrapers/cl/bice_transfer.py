@@ -22,43 +22,44 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
     Only recipients already registered in Bice's website are supported:
     registering a new one needs its own second factor and is left to the user.
 
-    The selectors in SELECTORS were NOT verified against the live site yet.
-    Run `tutorials/capture_transfer_flow.py` once, then adjust them from the
-    saved HTML. While they are wrong the flow fails before the final click,
-    because the confirmation screen cannot be read and verified.
+    Bice has no confirmation page: everything happens in the "Transferir a
+    terceros" form, and its "Autorizar con BICE Pass" button sends the
+    request to the phone. So the summary is read from the filled form (the
+    selected recipient card and the amount field) before that click.
+
+    Selectors come from captures of the live site (Nov 2026), except the
+    success screen after approving in BICE Pass, which was not captured yet.
     """
 
-    # TODO(verificar): every selector below needs checking against a capture.
-    # Buttons use :visible because multi-step forms keep earlier steps hidden
-    # in the DOM, and _click picks the first match.
     SELECTORS = {
-        # Dashboard → transfer form.
-        "transfer_menu": "a:has-text('Transferir'), button:has-text('Transferir')",
-        "transfer_form_ready": "text=Destinatario",
-        # Recipient picker: list of registered recipients.
-        "recipient_search": "input[placeholder*='Buscar']",
-        "recipient_rows": "[data-testid='recipient-item'], .destinatario, li:has-text('-')",
-        "recipient_continue": "button:has-text('Continuar'):visible",
-        # Amount step.
-        "amount_input": "input[name='monto'], input[formcontrolname='amount']",
-        "message_input": "input[name='mensaje'], textarea[name='comentario']",
-        "amount_continue": "button:has-text('Continuar'):visible",
-        # Confirmation screen. Each row is a label + value pair.
-        "confirmation_ready": "text=Confirma",
-        "confirmation_rows": ".resumen li, .summary-row, dl > div",
-        # Searched only inside the confirmation block (see _confirmation_block):
-        # the site menu also has a visible "Transferir" button.
-        "submit": "button:has-text('Transferir'):visible, button:has-text('Confirmar'):visible",
+        # Dashboard → "Accesos directos" → Transferir (a span, not a link).
+        "transfer_menu": "app-direct-access :text-is('Transferir')",
+        "transfer_form_ready": ":text-is('¿A quién quieres transferir?')",
+        # Recipient dropdown: click the placeholder, then search and pick a row.
+        "recipient_dropdown": ":text-is('Busca por nombre, RUT, banco o cuenta')",
+        "recipient_search": "input.input:visible",
+        "recipient_rows": "li.li-filter:visible",
+        # Card shown once a recipient is chosen: h5 name + "Label: value" rows
+        # (rows are searched inside the closest ancestor of the h5 with an li).
+        "selected_name": "h5.subheading",
+        "selected_rows": "li",
+        "origin_account": ":text-matches('^Cuenta .*N°'):visible",
+        # Amount and message.
+        "amount_input": "input#Monto-field",
+        "message_input": "input#Mensaje-field",
+        # Final button: sends the request to BICE Pass. Disabled until valid.
+        "submit": "button:has-text('Autorizar con BICE Pass')",
+        "submit_enabled": "button:has-text('Autorizar con BICE Pass'):not(.is-disabled)",
         # Second factor.
+        "second_factor_app_prompt": ":text('Autoriza la transferencia con')",
         "second_factor_code_input": "input[name='otp'], input[autocomplete='one-time-code']",
         "second_factor_code_submit": "button:has-text('Validar'):visible, button:has-text('Confirmar'):visible",
-        "second_factor_app_prompt": "text=BICE Pass",
-        # Receipt.
-        "receipt_ready": ":text('Transferencia exitosa'), :text('comprobante')",
-        "receipt_id": "text=/N[°º] de operaci[oó]n/",
+        # TODO(verificar): success screen after approving, not captured yet.
+        "receipt_ready": ":text('exitosa'), :text('comprobante'), :text('Comprobante')",
+        "receipt_id": "text=/N[°º] de (operaci[oó]n|transacci[oó]n|comprobante)/",
     }
 
-    # Labels (lowercase, partial) used to map confirmation rows to fields.
+    # Labels (lowercase, partial) used to map summary rows to fields.
     SUMMARY_LABELS = {
         "amount": ("monto",),
         "destination_rut": ("rut",),
@@ -72,6 +73,18 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
 
     # ------------------------------------------------------------------
 
+    def _close_popups(self) -> None:
+        super()._close_popups()
+        # Pre-approved credit offer modal shown on the dashboard.
+        page = self._ensure_page()
+        close = page.locator("button.close[aria-label='Close']")
+        try:
+            if close.first.is_visible(timeout=2000):
+                logger.info("Closing dashboard offer modal.")
+                self._click(close)
+        except Exception as e:
+            logger.warning(f"Ignored error while closing offer modal: {e}")
+
     def _prepare_transfer(self, request: TransferRequest) -> None:
         page = self._ensure_page()
         sel = self.SELECTORS
@@ -84,24 +97,39 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
         self._save_debug_info("transfer_01_form")
 
         logger.info("Selecting registered recipient.")
+        self._click(sel["recipient_dropdown"])
         search = page.locator(sel["recipient_search"])
-        if search.count():
-            self._fill(search, request.destination_rut.split("-")[0])
+        searched = False
+        try:
+            search.first.wait_for(state="visible", timeout=5000)
+            # The account number is the most specific search term.
+            self._fill(search, request.destination_account)
             page.wait_for_timeout(1000)
-        self._click(self._find_recipient(request))
+            searched = True
+        except PlaywrightTimeoutError:
+            logger.debug("No recipient search box; scanning the full list.")
+        try:
+            recipient = self._find_recipient(request)
+        except TransferError:
+            if not searched:
+                raise
+            # The search may format accounts differently: retry on the full list.
+            logger.info(
+                "Recipient not found by account search; scanning the full list."
+            )
+            self._fill(search, "")
+            page.wait_for_timeout(1000)
+            recipient = self._find_recipient(request)
+        self._click(recipient)
+        self._wait_for_selector(sel["selected_name"], timeout_override=15000)
         self._save_debug_info("transfer_02_recipient_selected")
-        self._click(sel["recipient_continue"])
 
         logger.info("Filling amount.")
         self._fill(sel["amount_input"], str(int(request.amount)))
         if request.message:
-            message = page.locator(sel["message_input"])
-            if message.count():
-                self._fill(message, request.message)
+            self._fill(sel["message_input"], request.message)
+        self._wait_for_selector(sel["submit_enabled"], timeout_override=15000)
         self._save_debug_info("transfer_03_amount_filled")
-        self._click(sel["amount_continue"])
-
-        self._wait_for_selector(sel["confirmation_ready"], timeout_override=30000)
 
     def _find_recipient(self, request: TransferRequest):
         """Returns the row of the recipient matching both RUT and account."""
@@ -143,34 +171,41 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
 
     # ------------------------------------------------------------------
 
-    def _confirmation_block(self):
-        """Closest ancestor of the confirmation heading that contains a button."""
-        page = self._ensure_page()
-        return (
-            page.locator(self.SELECTORS["confirmation_ready"])
-            .first.locator("xpath=ancestor::*[.//button][1]")
-            .first
-        )
-
     def _read_confirmation_summary(self) -> TransferSummary:
-        rows = self._confirmation_block().locator(self.SELECTORS["confirmation_rows"])
-        pairs = {}
-        for i in range(rows.count()):
-            text = rows.nth(i).inner_text().strip()
-            if "\n" in text:
-                label, value = text.split("\n", 1)
-            elif ":" in text:
-                label, value = text.split(":", 1)
-            else:
-                continue
-            pairs[label.strip()] = value.strip()
+        """Reads the filled form: selected recipient card, amount and origin."""
+        page = self._ensure_page()
+        sel = self.SELECTORS
+        name = page.locator(sel["selected_name"]).first
+        card = name.locator("xpath=ancestor::*[.//li][1]")
+        rows = card.locator(sel["selected_rows"])
+        texts = [rows.nth(i).inner_text() for i in range(rows.count())]
+        pairs = self.pairs_from_rows(texts)
         if not pairs:
-            raise DataExtractionError("Could not read the confirmation screen.")
+            raise DataExtractionError("Could not read the selected recipient.")
+
+        pairs["Nombre"] = name.inner_text().strip()
+        pairs["Monto"] = page.locator(sel["amount_input"]).input_value()
+        origin = page.locator(sel["origin_account"])
+        if origin.count():
+            pairs["Cuenta origen"] = origin.first.inner_text().strip()
         return self.summary_from_pairs(pairs)
+
+    @staticmethod
+    def pairs_from_rows(texts) -> dict:
+        """Turns rows like 'RUT: 12.345.678-5' into {'RUT': '12.345.678-5'}."""
+        pairs = {}
+        for text in texts:
+            text = " ".join(text.split())
+            if ":" not in text:
+                continue
+            label, value = text.split(":", 1)
+            if label.strip() and value.strip():
+                pairs[label.strip()] = value.strip()
+        return pairs
 
     @classmethod
     def summary_from_pairs(cls, pairs: dict) -> TransferSummary:
-        """Maps label/value pairs from the confirmation screen to a summary."""
+        """Maps label/value pairs to a summary."""
         fields: dict = {}
         for label, value in pairs.items():
             low = label.lower()
@@ -200,8 +235,8 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
     def _submit_transfer(self, second_factor: SecondFactorCallback) -> None:
         page = self._ensure_page()
         sel = self.SELECTORS
-        logger.info("Submitting transfer.")
-        self._click(self._confirmation_block().locator(sel["submit"]))
+        logger.info("Clicking 'Autorizar con BICE Pass'.")
+        self._click(sel["submit_enabled"])
         page.wait_for_timeout(2000)
         self._save_debug_info("transfer_04_second_factor")
 
