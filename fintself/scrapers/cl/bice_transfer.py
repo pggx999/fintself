@@ -60,9 +60,10 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
         "second_factor_app_prompt": ":text('Autoriza la transferencia con')",
         "second_factor_code_input": "input[name='otp'], input[autocomplete='one-time-code']",
         "second_factor_code_submit": "button:has-text('Validar'):visible, button:has-text('Confirmar'):visible",
-        # TODO(verificar): outcome screens after BICE Pass, not captured yet.
+        # Rejected in the app: "Cancelaste la transferencia." + "Volver a intentar".
+        "declined": ":text-matches('cancelaste la transferencia|rechaza', 'i'):visible",
+        # TODO(verificar): success screen after approving, not captured yet.
         "receipt_ready": ":text-matches('exitosa|realizada con [eé]xito|comprobante', 'i'):visible",
-        "declined": ":text-matches('rechaza', 'i'):visible",
         "receipt_id": "text=/N[°º] de (operaci[oó]n|transacci[oó]n|comprobante)/",
     }
 
