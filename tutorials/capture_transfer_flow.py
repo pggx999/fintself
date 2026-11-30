@@ -10,12 +10,19 @@ them before sharing.
 
 Usage:
     uv run python tutorials/capture_transfer_flow.py cl_bice
+    # Use the installed Chrome or Edge instead of Playwright's Chromium:
+    uv run python tutorials/capture_transfer_flow.py cl_bice --channel chrome
+
+Then run tutorials/summarize_captures.py to get a text summary to share.
 """
 
+import argparse
 import os
 import sys
+from contextlib import contextmanager
 
 from dotenv import load_dotenv
+from playwright.sync_api import sync_playwright
 
 from fintself import get_scraper
 from fintself.utils.logging import logger
@@ -23,8 +30,29 @@ from fintself.utils.logging import logger
 load_dotenv()
 
 
+def installed_browser(channel: str):
+    """Session factory that opens an installed browser (chrome, msedge)."""
+
+    @contextmanager
+    def factory():
+        with sync_playwright() as p:
+            browser = p.chromium.launch(channel=channel, headless=False)
+            try:
+                yield browser.new_page()
+            finally:
+                browser.close()
+
+    return factory
+
+
 def main() -> None:
-    bank_id = sys.argv[1] if len(sys.argv) > 1 else "cl_bice"
+    parser = argparse.ArgumentParser()
+    parser.add_argument("bank_id", nargs="?", default="cl_bice")
+    parser.add_argument(
+        "--channel", help="Installed browser to use: chrome or msedge (optional)."
+    )
+    args = parser.parse_args()
+    bank_id = args.bank_id
     prefix = bank_id.upper()
     user = os.getenv(f"{prefix}_USER")
     password = os.getenv(f"{prefix}_PASSWORD")
@@ -32,7 +60,10 @@ def main() -> None:
         logger.error(f"Define {prefix}_USER and {prefix}_PASSWORD in your .env file.")
         sys.exit(1)
 
-    scraper = get_scraper(bank_id, debug_mode=True)
+    kwargs = {}
+    if args.channel:
+        kwargs["session_factory"] = installed_browser(args.channel)
+    scraper = get_scraper(bank_id, debug_mode=True, **kwargs)
     scraper.user = user
     scraper.password = password
 
