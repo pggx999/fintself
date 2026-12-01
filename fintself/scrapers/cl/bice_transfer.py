@@ -82,6 +82,7 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
     MAX_WAITING_SNAPSHOTS = 15
     # Contacts take a few seconds to load (and to filter after a search).
     RECIPIENTS_TIMEOUT_MS = 20_000
+    RECIPIENTS_POLL_MS = 200
 
     # ------------------------------------------------------------------
 
@@ -97,6 +98,27 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
         except Exception as e:
             logger.warning(f"Ignored error while closing offer modal: {e}")
 
+    # Inside the transfer form there are no human-like pauses, hovers or forced
+    # scrolls: they added seconds and made the page jump up and down. Playwright
+    # still waits for each element and scrolls only if it is out of view.
+
+    def _form_click(self, target, what: str) -> None:
+        page = self._ensure_page()
+        locator = page.locator(target) if isinstance(target, str) else target
+        try:
+            locator.first.click(timeout=self.default_timeout)
+        except PlaywrightTimeoutError as e:
+            raise DataExtractionError(f"Timeout clicking {what}") from e
+
+    def _form_type(self, selector: str, text: str, what: str) -> None:
+        """Clears the field and types the text (keystrokes, so input masks react)."""
+        field = self._ensure_page().locator(selector).first
+        try:
+            field.fill("", timeout=self.default_timeout)
+            field.press_sequentially(text, timeout=self.default_timeout)
+        except PlaywrightTimeoutError as e:
+            raise DataExtractionError(f"Timeout typing into {what}") from e
+
     def _prepare_transfer(self, request: TransferRequest) -> None:
         page = self._ensure_page()
         sel = self.SELECTORS
@@ -108,15 +130,14 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
         self._save_debug_info("transfer_01_form")
 
         logger.info("Selecting registered recipient.")
-        self._click(sel["recipient_dropdown"])
-        search = page.locator(sel["recipient_search"])
+        self._form_click(sel["recipient_dropdown"], "the recipient dropdown")
+        search = page.locator(sel["recipient_search"]).first
         searched = False
         try:
-            search.first.wait_for(state="visible", timeout=5000)
+            search.wait_for(state="visible", timeout=5000)
             # The account number is the most specific search term. Set it in
-            # one go: typing key by key re-filters the list (and makes the
-            # page jump) on every keystroke.
-            search.first.fill(request.destination_account)
+            # one go: typing key by key re-filters the list on every keystroke.
+            search.fill(request.destination_account)
             searched = True
         except PlaywrightTimeoutError:
             logger.debug("No recipient search box; scanning the full list.")
@@ -129,52 +150,51 @@ class BiceTransferScraper(TransferCapable, BiceScraper):
             logger.info(
                 "Recipient not found by account search; scanning the full list."
             )
-            search.first.fill("")
+            search.fill("")
             recipient = self._find_recipient(request)
-        self._click(recipient)
+        self._form_click(recipient, "the recipient")
         self._wait_for_selector(sel["selected_name"], timeout_override=15000)
         self._save_debug_info("transfer_02_recipient_selected")
 
         logger.info("Filling amount.")
-        self._fill(sel["amount_input"], str(int(request.amount)))
+        self._form_type(sel["amount_input"], str(int(request.amount)), "the amount")
         if request.message:
-            self._fill(sel["message_input"], request.message)
+            self._form_type(sel["message_input"], request.message, "the message")
         self._wait_for_selector(sel["submit_enabled"], timeout_override=15000)
         self._save_debug_info("transfer_03_amount_filled")
 
     def _find_recipient(self, request: TransferRequest):
         """Returns the row of the recipient matching both RUT and account.
 
-        Rescans the list until RECIPIENTS_TIMEOUT_MS, because contacts load
-        (and filter after a search) a few seconds after the dropdown opens.
+        Reads every visible row in one call and rescans until
+        RECIPIENTS_TIMEOUT_MS, because contacts load (and filter after a
+        search) a few seconds after the dropdown opens.
         """
         page = self._ensure_page()
         rows = page.locator(self.SELECTORS["recipient_rows"])
         deadline = time.monotonic() + self.RECIPIENTS_TIMEOUT_MS / 1000
-        seen = 0
+        texts: list = []
         while True:
-            matches = []
             try:
-                seen = rows.count()
-                for i in range(seen):
-                    row = rows.nth(i)
-                    if self.recipient_text_matches(
-                        row.inner_text(timeout=2000), request
-                    ):
-                        matches.append(row)
-            except PlaywrightTimeoutError:
-                matches = []  # The list re-rendered while reading it; rescan.
+                texts = rows.all_inner_texts()
+            except Exception:
+                texts = []  # The list re-rendered while reading it; rescan.
+            matches = [
+                i
+                for i, text in enumerate(texts)
+                if self.recipient_text_matches(text, request)
+            ]
             if len(matches) > 1:
                 raise TransferError(
                     "More than one registered recipient matches; refusing to guess."
                 )
             if matches:
-                return matches[0]
+                return rows.nth(matches[0])
             if time.monotonic() >= deadline:
                 break
-            page.wait_for_timeout(300)
+            page.wait_for_timeout(self.RECIPIENTS_POLL_MS)
 
-        logger.info(f"Recipient not found among {seen} visible contacts.")
+        logger.info(f"Recipient not found among {len(texts)} visible contacts.")
         raise TransferError(
             f"Recipient {request.destination_rut} / "
             f"****{request.destination_account[-4:]} is not registered. "

@@ -105,3 +105,45 @@ class TestPairsFromRows:
         assert BiceTransferScraper.recipient_text_matches(text, req)
         other = req.model_copy(update={"destination_account": "000123450000"})
         assert not BiceTransferScraper.recipient_text_matches(text, other)
+
+
+class TestFindRecipient:
+    def _scraper(self, filas_por_intento):
+        from unittest.mock import MagicMock
+
+        scraper = BiceTransferScraper(debug_mode=False)
+        scraper.RECIPIENTS_TIMEOUT_MS = 300
+        scraper.RECIPIENTS_POLL_MS = 1
+        scraper.page = MagicMock()
+        rows = scraper.page.locator.return_value
+        rows.all_inner_texts.side_effect = (
+            list(filas_por_intento) + [filas_por_intento[-1]] * 1000
+        )
+        return scraper, rows
+
+    def _fila(self, rut, cuenta):
+        return f"Contacto\nRUT:\n{rut}\nNúmero de cuenta:\n{cuenta}"
+
+    def test_lee_la_lista_en_una_llamada_y_espera_que_cargue(self, request_):
+        objetivo = self._fila("12.345.678-5", "000123456789")
+        scraper, rows = self._scraper(
+            [[], [self._fila("11.111.111-1", "1234"), objetivo]]
+        )
+        scraper._find_recipient(request_)
+        rows.nth.assert_called_once_with(1)
+        assert rows.all_inner_texts.call_count == 2
+
+    def test_dos_coincidencias_no_adivina(self, request_):
+        from fintself.core.exceptions import TransferError
+
+        objetivo = self._fila("12.345.678-5", "000123456789")
+        scraper, _ = self._scraper([[objetivo, objetivo]])
+        with pytest.raises(TransferError, match="refusing to guess"):
+            scraper._find_recipient(request_)
+
+    def test_no_registrado(self, request_):
+        from fintself.core.exceptions import TransferError
+
+        scraper, _ = self._scraper([[self._fila("11.111.111-1", "1234")]])
+        with pytest.raises(TransferError, match="not registered"):
+            scraper._find_recipient(request_)
