@@ -24,7 +24,10 @@ _SCRAPERS: Dict[str, Type[BaseScraper]] = {
 
 
 def get_scraper(
-    bank_id: str, headless: Optional[bool] = None, debug_mode: Optional[bool] = None
+    bank_id: str,
+    headless: Optional[bool] = None,
+    debug_mode: Optional[bool] = None,
+    **kwargs,
 ) -> BaseScraper:
     """
     Factory function to get a bank scraper instance.
@@ -36,6 +39,8 @@ def get_scraper(
         bank_id (str): The unique identifier for the bank (e.g., "cl_santander").
         headless (Optional[bool]): If True, runs headless. If None, uses env setting.
         debug_mode (Optional[bool]): If True, enables debug. If None, uses env setting.
+        **kwargs: Passed to the scraper, e.g. debug_dir or session_factory
+            (see BaseScraper).
 
     Returns:
         BaseScraper: An instance of the requested scraper.
@@ -52,7 +57,7 @@ def get_scraper(
         f"Instantiating scraper for '{bank_id}'. "
         f"Debug override: {debug_mode}, Headless override: {headless}"
     )
-    return scraper_class(headless=headless, debug_mode=debug_mode)
+    return scraper_class(headless=headless, debug_mode=debug_mode, **kwargs)
 
 
 def list_available_scrapers() -> Dict[str, str]:

@@ -77,21 +77,15 @@ class BiceScraper(BaseScraper):
         page = self._ensure_page()
         logger.info("Logging into Banco Bice.")
 
-        self._navigate(self.LOGIN_URL)
-        self._save_debug_info("01_main_page")
-        logger.info("Clicking login dropdown menu.")
-
-        dropdown_selector = "#login-dropdown"
-        self._click(dropdown_selector)
-        page.wait_for_timeout(1000)
-        self._save_debug_info("02_dropdown_clicked")
-        logger.info("Clicking 'Personas' to navigate to auth page.")
-
-        personas_selector = 'a[data-click="Personas"]'
-        self._click(personas_selector)
-
         rut_selector = "#username"
         password_selector = "#password"
+
+        if page.locator(rut_selector).first.is_visible():
+            # An external session (session_factory) may hand over the page
+            # already on the credentials form, e.g. after solving a captcha.
+            logger.info("Credentials form already open; skipping navigation.")
+        else:
+            self._open_login_form()
 
         try:
             self._wait_for_selector(rut_selector, timeout_override=30000)
@@ -117,6 +111,22 @@ class BiceScraper(BaseScraper):
         except (PlaywrightTimeoutError, DataExtractionError):
             self._save_debug_info("login_failed")
             raise LoginError("Timeout or error after login to Bice. Check credentials.")
+
+    def _open_login_form(self) -> None:
+        """Goes from the public homepage to the credentials form."""
+        page = self._ensure_page()
+        self._navigate(self.LOGIN_URL)
+        self._save_debug_info("01_main_page")
+        logger.info("Clicking login dropdown menu.")
+
+        dropdown_selector = "#login-dropdown"
+        self._click(dropdown_selector)
+        page.wait_for_timeout(1000)
+        self._save_debug_info("02_dropdown_clicked")
+        logger.info("Clicking 'Personas' to navigate to auth page.")
+
+        personas_selector = 'a[data-click="Personas"]'
+        self._click(personas_selector)
 
     def _close_popups(self) -> None:
         """Closes any visible popup (marketing banners, NPS surveys, etc.)."""

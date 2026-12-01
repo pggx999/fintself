@@ -3,7 +3,8 @@ import os
 import random
 import time
 from abc import ABC, abstractmethod
-from typing import List, Literal, Optional, Union
+from contextlib import contextmanager
+from typing import Callable, ContextManager, Iterator, List, Literal, Optional, Union
 
 from playwright.sync_api import (
     Browser,
@@ -17,7 +18,7 @@ from playwright.sync_api import (
 )
 
 from fintself import settings
-from fintself.core.exceptions import DataExtractionError, LoginError
+from fintself.core.exceptions import DataExtractionError, LoginError, TransferError
 from fintself.core.models import MovementModel
 from fintself.utils.logging import logger
 
@@ -33,6 +34,7 @@ class BaseScraper(ABC):
         headless: Optional[bool] = None,
         debug_mode: Optional[bool] = None,
         debug_dir: str = "debug_output",
+        session_factory: Optional[Callable[[], ContextManager[Page]]] = None,
     ):
         """
         Initializes the base scraper.
@@ -41,10 +43,16 @@ class BaseScraper(ABC):
             headless (bool): If True, the browser runs without a graphical interface.
             debug_mode (bool): If True, saves screenshots and HTML for debugging.
             debug_dir (str): Directory where debug files will be saved.
+            session_factory: Optional callable returning a context manager that
+                yields a ready Playwright Page, to use your own browser (e.g.
+                SeleniumBase connected over CDP to get past a captcha). The
+                factory owns that browser and must close it on exit. When
+                given, headless and the browser settings are not used.
         """
         self.debug_mode = settings.DEBUG if debug_mode is None else debug_mode
         self.headless = settings.SCRAPER_HEADLESS_MODE if headless is None else headless
-        self.debug_dir = debug_dir
+        self.debug_dir = str(debug_dir)
+        self.session_factory = session_factory
         if self.debug_mode:
             os.makedirs(self.debug_dir, exist_ok=True)
             self.headless = False
@@ -319,14 +327,9 @@ class BaseScraper(ABC):
         except Exception as e:
             logger.warning(f"Could not save HTML for {step_name}: {e}")
 
-    def scrape(self, user: str, password: str) -> List[MovementModel]:
-        """
-        Executes the entire scraping process: starts the browser,
-        logs in, and extracts the data.
-        """
-        self.user = user
-        self.password = password
-
+    @contextmanager
+    def _launch_page(self) -> Iterator[Page]:
+        """Launches fintself's own Chromium and yields a page; always closes it."""
         with sync_playwright() as p:
             self.playwright = p
             try:
@@ -347,35 +350,58 @@ class BaseScraper(ABC):
                 context.add_init_script(
                     "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
                 )
-                self.page = context.new_page()
-                self.page.set_default_timeout(self.default_timeout)
-
-                logger.info(f"Logging into {self._get_bank_id()}...")
-                self._login()
-                logger.info(f"Successfully logged into {self._get_bank_id()}.")
-
-                logger.info(f"Extracting movements from {self._get_bank_id()}...")
-                movements = self._scrape_movements()
-                logger.info(
-                    f"Extraction of {len(movements)} movements completed for {self._get_bank_id()}."
-                )
-
-                return movements
-
-            except (LoginError, DataExtractionError):
-                if self.page:
-                    self._save_debug_info("scraping_error")
-                raise
-            except Exception as e:
-                logger.error(
-                    f"Unexpected error during scraping for {self._get_bank_id()}: {e}",
-                    exc_info=True,
-                )
-                if self.page:
-                    self._save_debug_info("unexpected_error")
-                raise
+                page = context.new_page()
+                page.set_default_timeout(self.default_timeout)
+                yield page
             finally:
                 if self.browser:
                     self.browser.close()
                     logger.info(f"Browser closed for {self._get_bank_id()}.")
-        return []
+
+    @contextmanager
+    def _browser_session(self) -> Iterator[Page]:
+        """Yields a ready page from session_factory or from fintself's own browser.
+
+        On LoginError/DataExtractionError/TransferError (or any unexpected
+        error) a debug snapshot is saved before the exception propagates.
+        """
+        if self.session_factory is not None:
+            logger.info(f"Using external browser session for {self._get_bank_id()}.")
+            opener = self.session_factory()
+        else:
+            opener = self._launch_page()
+
+        with opener as page:
+            self.page = page
+            try:
+                yield page
+            except (LoginError, DataExtractionError, TransferError):
+                self._save_debug_info("scraping_error")
+                raise
+            except Exception as e:
+                logger.error(
+                    f"Unexpected error during session for {self._get_bank_id()}: {e}"
+                )
+                self._save_debug_info("unexpected_error")
+                raise
+
+    def scrape(self, user: str, password: str) -> List[MovementModel]:
+        """
+        Executes the entire scraping process: starts the browser,
+        logs in, and extracts the data.
+        """
+        self.user = user
+        self.password = password
+
+        with self._browser_session():
+            logger.info(f"Logging into {self._get_bank_id()}...")
+            self._login()
+            logger.info(f"Successfully logged into {self._get_bank_id()}.")
+
+            logger.info(f"Extracting movements from {self._get_bank_id()}...")
+            movements = self._scrape_movements()
+            logger.info(
+                f"Extraction of {len(movements)} movements completed for {self._get_bank_id()}."
+            )
+
+            return movements
